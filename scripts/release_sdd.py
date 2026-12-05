@@ -240,9 +240,7 @@ def publish(root: Path, tag: str, commit: str, repository: str) -> None:
     subprocess.run(
         command + ["upload", tag, *artifacts, "--repo", repository, "--clobber"], check=True
     )
-    subprocess.run(
-        command + ["edit", tag, "--repo", repository, "--draft=false", "--latest"], check=True
-    )
+    subprocess.run(command + ["edit", tag, "--repo", repository, "--draft=false"], check=True)
 
 
 def main() -> None:
