@@ -160,6 +160,14 @@ repositories. Reviewable outcomes remain in feature artifacts and PRs.
 15. Portable plan and run snapshots make native/central compatibility drift
     machine-readable.
 
+Any gate may name required reviews with `requirements.assuranceReviews` (for
+example `doc-consistency`). Core does not run the review; it refuses to clear
+the gate until the evidence records each named review as passing with
+independent provenance (`independent-agent`, `hosted-human`, or `ci`, with a
+reviewer other than the implementation author), the reviewed commit SHA, a
+`reportUrl` to the published findings, and every finding addressed, disputed,
+or deferred with evidence. Production rejects a `local://` report.
+
 In evaluation mode, only gates explicitly declaring `waivableInEvaluation` may
 record a waiver with a reason, authorizer, and scope. A waiver never becomes a passing result: the final run
 status is `evaluation-complete-with-waivers`. PR approval/merge gates cannot be

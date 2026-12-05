@@ -87,6 +87,12 @@ See the [delivery roadmap](docs/roadmap.md) for planned work.
 
 ### Added
 
+- Gate `requirements.assuranceReviews` names reviews (for example
+  `doc-consistency`) that must each appear in the gate evidence's
+  `assuranceReviews` before the gate clears: `status: pass`, independent
+  provenance (reviewer differs from the implementation author), the reviewed
+  commit SHA, a `reportUrl` to the published findings, and every finding
+  addressed, disputed, or deferred with evidence.
 - Evidence-driven Stage 0 repository engagement: startup locks only the sponsor,
   `engage-repository` resolves one relevant peer, and `lock-context` records only
   exact source evidence found by targeted search.

@@ -44,6 +44,7 @@ class EvidenceRequirements:
     surface_audit_kinds: tuple[str, ...] = ()
     preflight_checks: tuple[str, ...] = ()
     review_dimensions: tuple[str, ...] = ()
+    assurance_reviews: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], field_name: str) -> EvidenceRequirements:
@@ -80,12 +81,16 @@ class EvidenceRequirements:
             review_dimensions=string_list(
                 data.get("reviewDimensions"), f"{field_name}.reviewDimensions"
             ),
+            assurance_reviews=string_list(
+                data.get("assuranceReviews"), f"{field_name}.assuranceReviews"
+            ),
         )
         for name, values in (
             ("surfaceAuditKinds", result.surface_audit_kinds),
             ("preflightChecks", result.preflight_checks),
             ("reviewDimensions", result.review_dimensions),
             ("testCaseCategories", result.test_case_categories),
+            ("assuranceReviews", result.assurance_reviews),
         ):
             if len(values) != len(set(values)):
                 raise ConfigurationError(f"{field_name}.{name} must not contain duplicates")
@@ -114,6 +119,8 @@ class EvidenceRequirements:
             value["preflightChecks"] = list(self.preflight_checks)
         if self.review_dimensions:
             value["reviewDimensions"] = list(self.review_dimensions)
+        if self.assurance_reviews:
+            value["assuranceReviews"] = list(self.assurance_reviews)
         return value
 
 

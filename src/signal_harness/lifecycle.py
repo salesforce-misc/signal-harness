@@ -15,10 +15,13 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .errors import ConfigurationError
 from .workflow import WorkflowDefinition, WorkflowStage
+
+_REVISION = re.compile(r"[0-9a-f]{7,64}")
 
 
 def initial_workflow_state(
@@ -77,6 +80,8 @@ def validate_gate_evidence(
         raise ConfigurationError(f"unsupported policy mode: {policy_mode}")
     if gate_evidence_outcome(stage, evidence, policy_mode=policy_mode) == "waived":
         return
+    if stage.gate.requirements.assurance_reviews:
+        _validate_assurance_reviews(stage, evidence, policy_mode)
     gate_kind = stage.gate.kind
     if gate_kind == "automatic":
         if evidence.get("status") != "pass":
@@ -1067,6 +1072,72 @@ def _validate_review_evidence(stage: WorkflowStage, evidence: dict[str, Any]) ->
             raise ConfigurationError(
                 f"stage {stage_id} independent review must use a different reviewer"
             )
+
+
+def _validate_assurance_reviews(
+    stage: WorkflowStage, evidence: dict[str, Any], policy_mode: str
+) -> None:
+    stage_id = stage.id
+    reviews = evidence.get("assuranceReviews")
+    if not isinstance(reviews, list):
+        raise ConfigurationError(f"stage {stage_id} gate requires assuranceReviews")
+    by_id: dict[str, dict[str, Any]] = {}
+    for item in reviews:
+        if not isinstance(item, dict) or not _non_empty(item.get("id")):
+            raise ConfigurationError(f"stage {stage_id} assuranceReviews entries require id")
+        review_id = item["id"]
+        if review_id in by_id:
+            raise ConfigurationError(f"stage {stage_id} assuranceReviews has duplicate {review_id}")
+        by_id[review_id] = item
+        _validate_assurance_review(review_id, item, policy_mode)
+    missing = sorted(set(stage.gate.requirements.assurance_reviews) - set(by_id))
+    if missing:
+        raise ConfigurationError(
+            f"stage {stage_id} gate is missing assurance reviews: missing={missing}"
+        )
+
+
+def _validate_assurance_review(review_id: str, item: dict[str, Any], policy_mode: str) -> None:
+    label = f"assurance review {review_id}"
+    if item.get("status") != "pass":
+        raise ConfigurationError(f"{label} must pass")
+    provenance = item.get("provenance")
+    if not isinstance(provenance, dict):
+        raise ConfigurationError(f"{label} requires provenance")
+    if provenance.get("kind") not in {"independent-agent", "hosted-human", "ci"}:
+        raise ConfigurationError(
+            f"{label} provenance kind must be independent-agent, hosted-human, or ci"
+        )
+    for field in ("reviewer", "implementationAuthor"):
+        if not _non_empty(provenance.get(field)):
+            raise ConfigurationError(f"{label} provenance requires {field}")
+    if provenance["reviewer"] == provenance["implementationAuthor"]:
+        raise ConfigurationError(f"{label} must use a reviewer other than the author")
+    revision = item.get("revision")
+    if not isinstance(revision, str) or not _REVISION.fullmatch(revision):
+        raise ConfigurationError(f"{label} requires the reviewed revision as a commit SHA")
+    report_url = item.get("reportUrl")
+    if not isinstance(report_url, str) or not report_url.strip():
+        raise ConfigurationError(f"{label} requires reportUrl linking its published findings")
+    if policy_mode == "production" and report_url.startswith("local://"):
+        raise ConfigurationError(f"{label} production reportUrl requires hosted evidence")
+    findings = item.get("findings")
+    if not isinstance(findings, list):
+        raise ConfigurationError(f"{label} requires findings as a list")
+    finding_ids: set[str] = set()
+    for finding in findings:
+        if not isinstance(finding, dict) or not _non_empty(finding.get("id")):
+            raise ConfigurationError(f"{label} findings require id")
+        finding_id = finding["id"]
+        if finding_id in finding_ids:
+            raise ConfigurationError(f"{label} has duplicate finding {finding_id}")
+        finding_ids.add(finding_id)
+        if finding.get("disposition") not in {"addressed", "disputed", "deferred"}:
+            raise ConfigurationError(
+                f"{label} finding {finding_id} must be addressed, disputed, or deferred"
+            )
+        if not _non_empty_strings(finding.get("evidence")):
+            raise ConfigurationError(f"{label} finding {finding_id} requires evidence")
 
 
 def _validate_integration_evidence(stage_id: str, evidence: dict[str, Any]) -> None:
