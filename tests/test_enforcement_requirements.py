@@ -57,6 +57,21 @@ def source(path: str = "src/main.py") -> list[dict[str, str]]:
     return [{"repo": "service-a", "path": path}]
 
 
+def assurance_review(review_id: str = "doc-consistency") -> dict:
+    return {
+        "id": review_id,
+        "status": "pass",
+        "provenance": {
+            "kind": "independent-agent",
+            "reviewer": "agent-2",
+            "implementationAuthor": "agent-1",
+        },
+        "revision": "0123abc",
+        "reportUrl": "https://github.example/pull/1#issuecomment-1",
+        "findings": [],
+    }
+
+
 def specification_evidence() -> dict:
     return {
         "state": "MERGED",
@@ -459,6 +474,76 @@ class EnforcementRequirementTests(unittest.TestCase):
             validate_gate_evidence(workflow_stage, evidence)
         evidence["review"]["assuranceClaim"] = "candidate"
         validate_gate_evidence(workflow_stage, evidence)
+
+    def test_assurance_reviews_block_gate_until_each_named_review_passes(self) -> None:
+        workflow_stage = stage("specification", {"assuranceReviews": ["doc-consistency"]})
+        self.assertEqual(
+            workflow_stage.gate.requirements.as_dict(),
+            {"assuranceReviews": ["doc-consistency"]},
+        )
+        evidence = specification_evidence()
+        with self.assertRaisesRegex(ConfigurationError, "requires assuranceReviews"):
+            validate_gate_evidence(workflow_stage, evidence)
+
+        evidence["assuranceReviews"] = [assurance_review("security")]
+        with self.assertRaisesRegex(ConfigurationError, "missing=.*doc-consistency"):
+            validate_gate_evidence(workflow_stage, evidence)
+
+        evidence["assuranceReviews"].append(assurance_review())
+        validate_gate_evidence(workflow_stage, evidence)
+
+        evidence["assuranceReviews"].append(assurance_review())
+        with self.assertRaisesRegex(ConfigurationError, "duplicate doc-consistency"):
+            validate_gate_evidence(workflow_stage, evidence)
+
+    def test_assurance_review_requires_independent_traceable_resolved_review(self) -> None:
+        workflow_stage = stage("specification", {"assuranceReviews": ["doc-consistency"]})
+        finding = {"id": "f1", "disposition": "addressed", "evidence": ["commit://abc1234"]}
+        cases = [
+            ("must pass", {"status": "fail"}),
+            ("requires provenance", {"provenance": None}),
+            ("provenance kind", {"provenance": {"kind": "self"}}),
+            ("requires implementationAuthor", {"provenance": {"implementationAuthor": ""}}),
+            ("other than the author", {"provenance": {"reviewer": "agent-1"}}),
+            ("reviewed revision", {"revision": "main"}),
+            ("requires reportUrl", {"reportUrl": ""}),
+            ("findings as a list", {"findings": None}),
+            (
+                "addressed, disputed, or deferred",
+                {"findings": [{**finding, "disposition": "open"}]},
+            ),
+            ("finding f1 requires evidence", {"findings": [{**finding, "evidence": []}]}),
+            ("duplicate finding f1", {"findings": [finding, finding]}),
+        ]
+        for message, change in cases:
+            with self.subTest(message=message):
+                review = assurance_review()
+                for key, value in change.items():
+                    if isinstance(value, dict):
+                        review[key] = {**review[key], **value}
+                    else:
+                        review[key] = value
+                evidence = {**specification_evidence(), "assuranceReviews": [review]}
+                with self.assertRaisesRegex(ConfigurationError, message):
+                    validate_gate_evidence(workflow_stage, evidence)
+
+        review = assurance_review()
+        review["findings"] = [
+            finding,
+            {"id": "f2", "disposition": "disputed", "evidence": ["comment://reply"]},
+            {"id": "f3", "disposition": "deferred", "evidence": ["W-00000001"]},
+        ]
+        evidence = {**specification_evidence(), "assuranceReviews": [review]}
+        validate_gate_evidence(workflow_stage, evidence, policy_mode="production")
+
+        review["reportUrl"] = "local://review"
+        validate_gate_evidence(workflow_stage, evidence)
+        with self.assertRaisesRegex(ConfigurationError, "requires hosted evidence"):
+            validate_gate_evidence(workflow_stage, evidence, policy_mode="production")
+
+    def test_assurance_reviews_reject_duplicate_requirements(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "assuranceReviews must not contain"):
+            stage("specification", {"assuranceReviews": ["doc-consistency", "doc-consistency"]})
 
     def test_knowledge_requires_repository_manifest_closure(self) -> None:
         workflow_stage = stage("knowledge", {"manifestClosure": True})
