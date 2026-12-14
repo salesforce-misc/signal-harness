@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import runpy
 import shutil
+import tomllib
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 VALIDATE = runpy.run_path(str(ROOT / "scripts/validate_assets.py"))["validate_release_versions"]
+CURRENT_VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
 VERSION_FILES = (
     "pyproject.toml",
     "src/signal_harness/__init__.py",
@@ -42,13 +44,13 @@ def release_tree(tmp_path):
 
 
 def test_release_identities_agree(release_tree):
-    assert VALIDATE(release_tree) == "0.9.0"
+    assert VALIDATE(release_tree) == CURRENT_VERSION
 
 
 @pytest.mark.parametrize("name", VERSION_FILES)
 def test_each_release_identity_must_agree(release_tree, name):
     path = release_tree / name
-    path.write_text(path.read_text().replace("0.9.0", "0.4.0"))
+    path.write_text(path.read_text().replace(CURRENT_VERSION, "999.0.0"))
     with pytest.raises(ValueError, match="must match"):
         VALIDATE(release_tree)
 
@@ -56,7 +58,8 @@ def test_each_release_identity_must_agree(release_tree, name):
 def test_skill_body_cannot_mask_wrong_front_matter(release_tree):
     path = release_tree / VERSION_FILES[2]
     path.write_text(
-        path.read_text().replace("version: 0.9.0", "version: 0.4.0") + "\nversion: 0.9.0\n"
+        path.read_text().replace(f"version: {CURRENT_VERSION}", "version: 999.0.0")
+        + f"\nversion: {CURRENT_VERSION}\n"
     )
     with pytest.raises(ValueError, match="metadata.version"):
         VALIDATE(release_tree)

@@ -87,6 +87,9 @@ See the [delivery roadmap](docs/roadmap.md) for planned work.
 
 ### Added
 
+- Publish a new aligned SDD patch release after every main-branch push using
+  tested release-only commits, queued execution and retry-safe draft uploads.
+
 - Gate `requirements.assuranceReviews` names reviews (for example
   `doc-consistency`) that must each appear in the gate evidence's
   `assuranceReviews` before the gate clears: `status: pass`, independent
