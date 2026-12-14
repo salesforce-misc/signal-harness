@@ -541,7 +541,7 @@ wheels = [
 
 [[package]]
 name = "signal-engineering-harness"
-version = "0.9.0"
+version = "0.9.1"
 source = { editable = "." }
 dependencies = [
     { name = "packaging" },
