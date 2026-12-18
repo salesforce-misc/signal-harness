@@ -7,6 +7,16 @@ project follows semantic versioning once its public API reaches 1.0.
 
 See the [delivery roadmap](docs/roadmap.md) for planned work.
 
+### Added
+
+- Specification gate evidence now reports every independent problem in one
+  error (`N gate evidence problems:` followed by one line each) instead of
+  stopping at the first. Sections that depend on an invalid section are listed
+  as `not checked` rather than raising a misleading follow-on error. A single
+  problem keeps its original message.
+- `preflightMustPass` gate requirement: names preflight checks (a subset of
+  `preflightChecks`) that must be `pass`; `not-applicable` is rejected for them.
+
 ### Changed
 
 - `clear-gate` and its `advance` alias now require `--actor USER` for explicit

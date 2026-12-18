@@ -80,9 +80,17 @@ def validate_gate_evidence(
         raise ConfigurationError(f"unsupported policy mode: {policy_mode}")
     if gate_evidence_outcome(stage, evidence, policy_mode=policy_mode) == "waived":
         return
+    gate_kind = stage.gate.kind
+    if gate_kind == "pr" and stage.gate.evidence_type == "specification":
+        violations = _Violations()
+        if stage.gate.requirements.assurance_reviews:
+            violations.check(_validate_assurance_reviews, stage, evidence, policy_mode)
+        violations.check(_validate_pr_gate_fields, stage, evidence, policy_mode)
+        _collect_specification_violations(stage, evidence, violations)
+        violations.raise_if_any()
+        return
     if stage.gate.requirements.assurance_reviews:
         _validate_assurance_reviews(stage, evidence, policy_mode)
-    gate_kind = stage.gate.kind
     if gate_kind == "automatic":
         if evidence.get("status") != "pass":
             raise ConfigurationError(f"stage {stage.id} automatic gate requires status=pass")
@@ -95,19 +103,8 @@ def validate_gate_evidence(
             _validate_knowledge_evidence(stage, evidence)
         return
     if gate_kind == "pr":
-        if evidence.get("state") != "MERGED" or evidence.get("reviewDecision") != "APPROVED":
-            raise ConfigurationError(
-                f"stage {stage.id} PR gate requires state=MERGED and reviewDecision=APPROVED"
-            )
-        if not isinstance(evidence.get("url"), str) or not evidence["url"].strip():
-            raise ConfigurationError(f"stage {stage.id} PR gate requires a URL")
-        if policy_mode == "production" and evidence["url"].startswith("local://"):
-            raise ConfigurationError(
-                f"stage {stage.id} production PR gate requires hosted provider evidence"
-            )
-        if stage.gate.evidence_type == "specification":
-            _validate_specification_evidence(stage, evidence)
-        elif stage.gate.evidence_type == "task-plan":
+        _validate_pr_gate_fields(stage, evidence, policy_mode)
+        if stage.gate.evidence_type == "task-plan":
             _validate_task_plan_evidence(stage, evidence)
         elif stage.gate.evidence_type == "review":
             _validate_review_evidence(stage, evidence)
@@ -127,6 +124,21 @@ def validate_gate_evidence(
             _validate_smoke_evidence(stage.id, evidence)
         return
     raise ConfigurationError(f"unsupported gate kind for stage {stage.id}: {gate_kind}")
+
+
+def _validate_pr_gate_fields(
+    stage: WorkflowStage, evidence: dict[str, Any], policy_mode: str
+) -> None:
+    if evidence.get("state") != "MERGED" or evidence.get("reviewDecision") != "APPROVED":
+        raise ConfigurationError(
+            f"stage {stage.id} PR gate requires state=MERGED and reviewDecision=APPROVED"
+        )
+    if not isinstance(evidence.get("url"), str) or not evidence["url"].strip():
+        raise ConfigurationError(f"stage {stage.id} PR gate requires a URL")
+    if policy_mode == "production" and evidence["url"].startswith("local://"):
+        raise ConfigurationError(
+            f"stage {stage.id} production PR gate requires hosted provider evidence"
+        )
 
 
 def gate_evidence_outcome(
@@ -185,17 +197,112 @@ def _validate_source_references(value: Any, field_name: str, *, allow_empty: boo
             raise ConfigurationError(f"{field_name}[{index}] requires repo and path")
 
 
+class _Violations:
+    """Collects gate-evidence problems so one run reports all of them.
+
+    Each check runs independently; a failed check records its message instead
+    of stopping the run. Checks that depend on a failed one are skipped with a
+    note, so authors see root causes rather than a cascade.
+    """
+
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    def check(self, function: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            result = function(*args, **kwargs)
+        except ConfigurationError as exc:
+            self.messages.append(str(exc))
+            return None
+        return True if result is None else result
+
+    def skip(self, section: str, depends_on: str) -> None:
+        self.messages.append(f"{section} not checked: {depends_on} is invalid")
+
+    def raise_if_any(self) -> None:
+        if len(self.messages) == 1:
+            raise ConfigurationError(self.messages[0])
+        if self.messages:
+            details = "\n".join(f"- {message}" for message in self.messages)
+            raise ConfigurationError(f"{len(self.messages)} gate evidence problems:\n{details}")
+
+
 def _validate_specification_evidence(stage: WorkflowStage, evidence: dict[str, Any]) -> None:
+    violations = _Violations()
+    _collect_specification_violations(stage, evidence, violations)
+    violations.raise_if_any()
+
+
+def _collect_specification_violations(
+    stage: WorkflowStage, evidence: dict[str, Any], violations: _Violations
+) -> None:
     stage_id = stage.id
     specification = evidence.get("specification")
     if not isinstance(specification, dict):
-        raise ConfigurationError(f"stage {stage_id} requires specification evidence")
+        violations.messages.append(f"stage {stage_id} requires specification evidence")
+        return
     for field in ("artifact", "scope", "behavior", "errorHandling", "rollout"):
         if not _non_empty(specification.get(field)):
-            raise ConfigurationError(f"specification evidence requires {field}")
+            violations.messages.append(f"specification evidence requires {field}")
     for field in ("repositoryBoundaries", "decisions"):
         if not _non_empty_strings(specification.get(field)):
-            raise ConfigurationError(f"specification evidence requires non-empty {field}")
+            violations.messages.append(f"specification evidence requires non-empty {field}")
+    interface_impact = violations.check(_validate_interface_impact, specification)
+    surface_ids = violations.check(_validate_affected_surfaces, stage, specification)
+
+    requirements = stage.gate.requirements
+    if requirements.surface_audit_kinds:
+        if surface_ids is None:
+            violations.skip("surfaceAudit and precedentAudit", "affectedSurfaces")
+        else:
+            violations.check(
+                _validate_surface_audit,
+                specification,
+                requirements.surface_audit_kinds,
+                surface_ids,
+            )
+            violations.check(_validate_precedent_audit, specification, surface_ids)
+    caller_ids: Any = set()
+    if requirements.caller_matrix:
+        if surface_ids is None:
+            caller_ids = None
+            violations.skip("callerMatrix", "affectedSurfaces")
+        else:
+            caller_ids = violations.check(_validate_caller_matrix, specification, surface_ids)
+        if requirements.caller_reconciliation:
+            if caller_ids is None:
+                violations.skip("callerAudit reconciliation", "callerMatrix")
+            else:
+                violations.check(_validate_caller_reconciliation, specification, caller_ids)
+    if requirements.literal_audit:
+        violations.check(_validate_literal_audit, specification)
+    if requirements.placement_audit:
+        if caller_ids is None:
+            violations.skip("placementAudit", "callerMatrix")
+        else:
+            violations.check(_validate_placement_audit, specification, caller_ids)
+    if requirements.preflight_checks:
+        if interface_impact is None:
+            violations.skip("repositoryPreflight", "interfaceImpact")
+        else:
+            violations.check(
+                _validate_repository_preflight,
+                specification,
+                requirements.preflight_checks,
+                set(interface_impact["evaluatedRepositories"]),
+                requirements.preflight_must_pass,
+            )
+    violations.check(
+        _validate_interface_decisions,
+        specification,
+        None if interface_impact is None else interface_impact["affectedInterfaces"],
+    )
+    if specification.get("openQuestions") != []:
+        violations.messages.append("specification evidence must resolve all openQuestions")
+    violations.check(_validate_source_audit, specification)
+
+
+def _validate_interface_impact(specification: dict[str, Any]) -> dict[str, Any]:
     interface_impact = specification.get("interfaceImpact")
     if not isinstance(interface_impact, dict):
         raise ConfigurationError("specification evidence requires interfaceImpact")
@@ -238,6 +345,10 @@ def _validate_specification_evidence(stage: WorkflowStage, evidence: dict[str, A
             raise ConfigurationError(
                 f"unavailable repository {repo_id} requires an evidence-backed reason"
             )
+    return interface_impact
+
+
+def _validate_affected_surfaces(stage: WorkflowStage, specification: dict[str, Any]) -> set[str]:
     affected_surfaces = specification.get("affectedSurfaces")
     if not isinstance(affected_surfaces, list) or not affected_surfaces:
         raise ConfigurationError("specification requires non-empty affectedSurfaces")
@@ -275,28 +386,12 @@ def _validate_specification_evidence(stage: WorkflowStage, evidence: dict[str, A
                 raise ConfigurationError(
                     f"affected surface {surface_id} verification requires rationale"
                 )
+    return surface_ids
 
-    requirements = stage.gate.requirements
-    if requirements.surface_audit_kinds:
-        _validate_surface_audit(specification, requirements.surface_audit_kinds, surface_ids)
-        _validate_precedent_audit(specification, surface_ids)
-    if requirements.caller_matrix:
-        caller_ids = _validate_caller_matrix(specification, surface_ids)
-        if requirements.caller_reconciliation:
-            _validate_caller_reconciliation(specification, caller_ids)
-    else:
-        caller_ids = set()
-    if requirements.literal_audit:
-        _validate_literal_audit(specification)
-    if requirements.placement_audit:
-        _validate_placement_audit(specification, caller_ids)
-    if requirements.preflight_checks:
-        _validate_repository_preflight(
-            specification,
-            requirements.preflight_checks,
-            set(interface_impact["evaluatedRepositories"]),
-        )
 
+def _validate_interface_decisions(
+    specification: dict[str, Any], affected_interfaces: list[str] | None
+) -> None:
     interface_decisions = specification.get("interfaceDecisions")
     if not isinstance(interface_decisions, list):
         raise ConfigurationError("specification requires interfaceDecisions as a list")
@@ -321,12 +416,13 @@ def _validate_specification_evidence(stage: WorkflowStage, evidence: dict[str, A
             raise ConfigurationError(
                 f"interface decision {decision_id} requires non-empty consumersEvaluated"
             )
-    if set(affected_interfaces) != decision_ids:
+    if affected_interfaces is not None and set(affected_interfaces) != decision_ids:
         raise ConfigurationError(
             "specification interfaceDecisions must exactly cover affectedInterfaces"
         )
-    if specification.get("openQuestions") != []:
-        raise ConfigurationError("specification evidence must resolve all openQuestions")
+
+
+def _validate_source_audit(specification: dict[str, Any]) -> None:
     source_audit = specification.get("sourceAudit")
     if not isinstance(source_audit, dict):
         raise ConfigurationError("specification evidence requires sourceAudit")
@@ -591,6 +687,7 @@ def _validate_repository_preflight(
     specification: dict[str, Any],
     required_checks: tuple[str, ...],
     evaluated_repositories: set[str],
+    must_pass: tuple[str, ...] = (),
 ) -> None:
     preflight = specification.get("repositoryPreflight")
     if not isinstance(preflight, list):
@@ -623,6 +720,11 @@ def _validate_repository_preflight(
             if not _meaningful(check.get("evidence")):
                 raise ConfigurationError(
                     f"repositoryPreflight {repo}:{check_id} requires meaningful evidence"
+                )
+            if check["status"] == "not-applicable" and check_id in must_pass:
+                raise ConfigurationError(
+                    f"repositoryPreflight {repo}:{check_id} must pass; workflow policy does not "
+                    "allow not-applicable (cite CI or other evidence that it passed)"
                 )
             if check["status"] == "not-applicable" and not _non_empty(check.get("reason")):
                 raise ConfigurationError(

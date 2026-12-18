@@ -43,6 +43,7 @@ class EvidenceRequirements:
     manifest_closure: bool = False
     surface_audit_kinds: tuple[str, ...] = ()
     preflight_checks: tuple[str, ...] = ()
+    preflight_must_pass: tuple[str, ...] = ()
     review_dimensions: tuple[str, ...] = ()
     assurance_reviews: tuple[str, ...] = ()
 
@@ -78,6 +79,9 @@ class EvidenceRequirements:
             preflight_checks=string_list(
                 data.get("preflightChecks"), f"{field_name}.preflightChecks"
             ),
+            preflight_must_pass=string_list(
+                data.get("preflightMustPass"), f"{field_name}.preflightMustPass"
+            ),
             review_dimensions=string_list(
                 data.get("reviewDimensions"), f"{field_name}.reviewDimensions"
             ),
@@ -88,12 +92,19 @@ class EvidenceRequirements:
         for name, values in (
             ("surfaceAuditKinds", result.surface_audit_kinds),
             ("preflightChecks", result.preflight_checks),
+            ("preflightMustPass", result.preflight_must_pass),
             ("reviewDimensions", result.review_dimensions),
             ("testCaseCategories", result.test_case_categories),
             ("assuranceReviews", result.assurance_reviews),
         ):
             if len(values) != len(set(values)):
                 raise ConfigurationError(f"{field_name}.{name} must not contain duplicates")
+        unknown_must_pass = sorted(set(result.preflight_must_pass) - set(result.preflight_checks))
+        if unknown_must_pass:
+            raise ConfigurationError(
+                f"{field_name}.preflightMustPass names checks not in preflightChecks: "
+                f"{unknown_must_pass}"
+            )
         return result
 
     def as_dict(self) -> dict[str, Any]:
@@ -117,6 +128,8 @@ class EvidenceRequirements:
             value["surfaceAuditKinds"] = list(self.surface_audit_kinds)
         if self.preflight_checks:
             value["preflightChecks"] = list(self.preflight_checks)
+        if self.preflight_must_pass:
+            value["preflightMustPass"] = list(self.preflight_must_pass)
         if self.review_dimensions:
             value["reviewDimensions"] = list(self.review_dimensions)
         if self.assurance_reviews:

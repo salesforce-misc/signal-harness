@@ -475,6 +475,101 @@ class EnforcementRequirementTests(unittest.TestCase):
         evidence["review"]["assuranceClaim"] = "candidate"
         validate_gate_evidence(workflow_stage, evidence)
 
+    def test_single_specification_problem_keeps_its_original_message(self) -> None:
+        workflow_stage = stage("specification", {"literalAudit": True})
+        evidence = specification_evidence()
+        del evidence["specification"]["literalAudit"]
+
+        with self.assertRaises(ConfigurationError) as raised:
+            validate_gate_evidence(workflow_stage, evidence)
+        self.assertNotIn("gate evidence problems", str(raised.exception))
+        self.assertIn("literalAudit", str(raised.exception))
+
+    def test_specification_reports_every_independent_problem_at_once(self) -> None:
+        workflow_stage = stage(
+            "specification",
+            {"callerMatrix": True, "literalAudit": True, "placementAudit": True},
+        )
+        evidence = specification_evidence()
+        evidence["reviewDecision"] = "REVIEW_REQUIRED"
+        del evidence["specification"]["rollout"]
+        del evidence["specification"]["literalAudit"]
+        evidence["specification"]["openQuestions"] = ["unresolved"]
+
+        with self.assertRaises(ConfigurationError) as raised:
+            validate_gate_evidence(workflow_stage, evidence)
+        message = str(raised.exception)
+        self.assertRegex(message, r"^4 gate evidence problems:")
+        for expected in ("reviewDecision=APPROVED", "rollout", "literalAudit", "openQuestions"):
+            self.assertIn(expected, message)
+
+    def test_dependent_sections_are_skipped_with_a_note_when_their_input_is_invalid(
+        self,
+    ) -> None:
+        workflow_stage = stage(
+            "specification",
+            {"callerMatrix": True, "callerReconciliation": True, "placementAudit": True},
+        )
+        evidence = specification_evidence()
+        evidence["specification"]["affectedSurfaces"] = []
+
+        with self.assertRaises(ConfigurationError) as raised:
+            validate_gate_evidence(workflow_stage, evidence)
+        message = str(raised.exception)
+        self.assertIn("callerMatrix not checked: affectedSurfaces is invalid", message)
+        self.assertIn("callerAudit reconciliation not checked: callerMatrix is invalid", message)
+        self.assertIn("placementAudit not checked: callerMatrix is invalid", message)
+
+    def test_preflight_must_pass_rejects_not_applicable(self) -> None:
+        workflow_stage = stage(
+            "specification",
+            {
+                "preflightChecks": ["build-bootstrap", "integration-startup"],
+                "preflightMustPass": ["integration-startup"],
+            },
+        )
+        self.assertEqual(
+            workflow_stage.gate.requirements.as_dict()["preflightMustPass"],
+            ["integration-startup"],
+        )
+        evidence = specification_evidence()
+        evidence["specification"]["repositoryPreflight"] = [
+            {
+                "repo": "service-a",
+                "checks": [
+                    {
+                        "id": "build-bootstrap",
+                        "status": "not-applicable",
+                        "evidence": "no build tool in this repo",
+                        "reason": "documentation-only repository",
+                    },
+                    {
+                        "id": "integration-startup",
+                        "status": "not-applicable",
+                        "evidence": "docker not available locally",
+                        "reason": "no docker",
+                    },
+                ],
+            }
+        ]
+        with self.assertRaisesRegex(ConfigurationError, "service-a:integration-startup must pass"):
+            validate_gate_evidence(workflow_stage, evidence)
+
+        checks = evidence["specification"]["repositoryPreflight"][0]["checks"]
+        checks[1] = {
+            "id": "integration-startup",
+            "status": "pass",
+            "evidence": "CI build #889 ran the integration-test stage green",
+        }
+        validate_gate_evidence(workflow_stage, evidence)
+
+    def test_preflight_must_pass_must_name_declared_checks(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "preflightMustPass names checks"):
+            stage(
+                "specification",
+                {"preflightChecks": ["build-bootstrap"], "preflightMustPass": ["other"]},
+            )
+
     def test_assurance_reviews_block_gate_until_each_named_review_passes(self) -> None:
         workflow_stage = stage("specification", {"assuranceReviews": ["doc-consistency"]})
         self.assertEqual(
