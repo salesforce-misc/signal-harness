@@ -2579,63 +2579,6 @@ class CentralWorkflowTests(unittest.TestCase):
             self.assertEqual(state["tasks"]["implementation"]["repo"], "service-a")
             self.assertTrue(state["plan"]["repositories"][0]["author"])
 
-    def test_stage_one_relock_rejects_changed_cited_files(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            parent = Path(directory)
-            sponsor = RepositoryFixture(parent, "service-a")
-            catalog = RepositoryCatalog(
-                id="fixture",
-                workflow=EXAMPLE_WORKFLOW,
-                repositories={
-                    "service-a": CatalogRepository(id="service-a", remote="example-org/service-a")
-                },
-            )
-            feature = sponsor.root / "specs" / "area" / "sdd" / "new-feature"
-            feature.mkdir(parents=True)
-            (feature / "source.md").write_text("source\n", encoding="utf-8")
-            write_yaml(
-                feature / "manifest.yaml",
-                {
-                    "feature": "new-feature",
-                    "sources": ["specs/area/sdd/new-feature/source.md"],
-                    "constraints": ["AGENTS.md"],
-                },
-            )
-            run("git", "add", ".", cwd=sponsor.root)
-            run("git", "commit", "-m", "feature seed", cwd=sponsor.root)
-            with patch("signal_harness.sdd.load_policy_catalog", return_value=catalog):
-                plan = build_sdd_plan(feature="new-feature", current_path=sponsor.root)
-            store = RunStore(parent / "state")
-            store.create(plan, feature / "manifest.yaml", "discovery-run")
-            evidence = merged_planning_evidence()
-            evidence["specification"]["interfaceImpact"]["evaluatedRepositories"] = ["service-a"]
-            evidence["specification"]["affectedSurfaces"] = [
-                evidence["specification"]["affectedSurfaces"][0]
-            ]
-            store.clear_current_gate("discovery-run", evidence)
-
-            (sponsor.root / "AGENTS.md").write_text("# rewritten guidance\n", encoding="utf-8")
-            run("git", "add", ".", cwd=sponsor.root)
-            run("git", "commit", "-m", "change a cited file", cwd=sponsor.root)
-            with self.assertRaisesRegex(
-                ResolutionError, r"files cited by approved planning evidence changed.*AGENTS.md"
-            ):
-                store.clear_current_gate("discovery-run", evidence)
-
-            evidence["taskPlan"]["citedChangeReviews"] = [
-                {"repo": "service-a", "path": "AGENTS.md", "reason": ""}
-            ]
-            with self.assertRaisesRegex(ConfigurationError, "requires repo, path and reason"):
-                store.clear_current_gate("discovery-run", evidence)
-            evidence["taskPlan"]["citedChangeReviews"] = [
-                {"repo": "service-a", "path": "AGENTS.md", "reason": "guidance still holds"},
-                {"repo": "service-a", "path": "application.py", "reason": "not changed"},
-            ]
-            with self.assertRaisesRegex(
-                ResolutionError, r"not changed cited evidence.*application"
-            ):
-                store.clear_current_gate("discovery-run", evidence)
-
     def test_stage_one_relock_rejects_non_document_files_in_feature_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)
@@ -2719,7 +2662,7 @@ class CentralWorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ResolutionError, "uncommitted planning documents"):
                 store.clear_current_gate("discovery-run", evidence)
 
-    def test_stage_one_relock_accepts_unrelated_changes_on_a_new_branch(self) -> None:
+    def test_stage_one_relock_accepts_main_activity_and_lists_changed_citations(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)
             sponsor = RepositoryFixture(parent, "service-a")
@@ -2784,9 +2727,6 @@ class CentralWorkflowTests(unittest.TestCase):
                 }
             ]
 
-            evidence["taskPlan"]["citedChangeReviews"] = [
-                {"repo": "service-a", "path": "AGENTS.md", "reason": "guidance still holds"}
-            ]
             store.clear_current_gate("discovery-run", evidence)
 
             state = store.load("discovery-run")
@@ -2805,10 +2745,7 @@ class CentralWorkflowTests(unittest.TestCase):
             self.assertEqual(
                 sorted(detail["unrelatedPaths"]), ["AGENTS.md", "application.py", "docs/roadmap.md"]
             )
-            self.assertEqual(
-                detail["citedChangeReviews"],
-                [{"path": "AGENTS.md", "reason": "guidance still holds"}],
-            )
+            self.assertEqual(detail["citedChangedPaths"], ["AGENTS.md"])
 
 
 if __name__ == "__main__":

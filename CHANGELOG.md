@@ -14,13 +14,12 @@ See the [delivery roadmap](docs/roadmap.md) for planned work.
   flow: the planning PR merges to main and other teams merge too. The relock
   now accepts a new branch name and commits outside the feature directory.
   These are recorded on the `context.relocked-after-planning` event (`branch`,
-  `planningPaths`, `unrelatedPaths`). It still rejects tracked uncommitted
-  edits, rewritten history, non-document files in the feature directory, and
-  uncommitted planning documents. When a file the approved evidence cites has
-  changed, the reviewer must list it in `taskPlan.citedChangeReviews`
-  (`{repo, path, reason}`) after re-checking the evidence. The reviews are
-  recorded on the event, and entries for files that did not change are
-  rejected. Untracked files outside the feature directory are now ignored.
+  `planningPaths`, `unrelatedPaths`). Files cited by the approved evidence
+  that changed are listed as `citedChangedPaths` so the task-plan reviewer can
+  check them. The relock still rejects tracked uncommitted edits, rewritten
+  history, non-document files in the feature directory, and uncommitted
+  planning documents. Untracked files outside the feature directory are now
+  ignored.
 
 ### Changed
 

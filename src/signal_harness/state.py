@@ -1366,11 +1366,12 @@ class RunStore:
         merged. Merging them legitimately advances the sponsor repository HEAD, and on
         an active repository other unrelated changes land in between (other teams'
         merges, shared roadmap edits). The lock may therefore move forward to any
-        descendant revision, on any branch, provided no file cited by the approved
-        Stage 0 evidence or the task-plan evidence being cleared has changed. Code
-        and other files nobody cited may change; they are recorded, not rejected.
-        Non-sponsor repositories, tracked uncommitted edits, uncommitted planning
-        documents, rewritten history and changed citations remain rejected.
+        descendant revision, on any branch. Changes outside the feature directory are
+        recorded, not rejected; files cited by the approved Stage 0 evidence or the
+        task-plan evidence being cleared are listed separately as citedChangedPaths
+        so the task-plan reviewer can check them. Non-sponsor repositories, tracked
+        uncommitted edits, uncommitted planning documents, non-document files in the
+        feature directory and rewritten history remain rejected.
         """
 
         plan = state["plan"]
@@ -1435,20 +1436,6 @@ class RunStore:
                 for path in changes
                 if (sponsor_id, path) in cited and not Path(path).is_relative_to(feature_directory)
             )
-            reviews = _cited_change_reviews(evidence, sponsor_id)
-            unreviewed = [path for path in cited_changes if path not in reviews]
-            if unreviewed:
-                raise ResolutionError(
-                    "files cited by approved planning evidence changed since they were locked; "
-                    "re-review the evidence against the new content and record each in "
-                    f"taskPlan.citedChangeReviews: {unreviewed}"
-                )
-            stale_reviews = sorted(set(reviews) - set(cited_changes))
-            if stale_reviews:
-                raise ResolutionError(
-                    "taskPlan.citedChangeReviews lists files that are not changed cited "
-                    f"evidence: {stale_reviews}"
-                )
             unrelated_changes = [path for path in changes if path not in planning_changes]
 
             profile_path = resolve_profile_path(
@@ -1483,9 +1470,7 @@ class RunStore:
                     "paths": list(changes),
                     "planningPaths": planning_changes,
                     "unrelatedPaths": unrelated_changes,
-                    "citedChangeReviews": [
-                        {"path": path, "reason": reviews[path]} for path in cited_changes
-                    ],
+                    "citedChangedPaths": cited_changes,
                 },
             )
 
@@ -1851,29 +1836,3 @@ def _cited_paths(state: dict[str, Any], evidence: dict[str, Any] | None) -> set[
             walk(stage.get("evidence"))
     walk(evidence)
     return found
-
-
-def _cited_change_reviews(evidence: dict[str, Any] | None, repo: str) -> dict[str, str]:
-    """Return reviewer sign-offs for cited files that changed after the lock."""
-
-    raw = ((evidence or {}).get("taskPlan") or {}).get("citedChangeReviews", [])
-    if not isinstance(raw, list):
-        raise ConfigurationError("taskPlan.citedChangeReviews must be a list")
-    reviews: dict[str, str] = {}
-    for index, item in enumerate(raw):
-        if not isinstance(item, dict):
-            raise ConfigurationError(f"taskPlan.citedChangeReviews[{index}] must be an object")
-        item_repo, path, reason = item.get("repo"), item.get("path"), item.get("reason")
-        if not all(isinstance(value, str) and value.strip() for value in (item_repo, path, reason)):
-            raise ConfigurationError(
-                f"taskPlan.citedChangeReviews[{index}] requires repo, path and reason"
-            )
-        if item_repo != repo:
-            raise ConfigurationError(
-                f"taskPlan.citedChangeReviews[{index}] names {item_repo}; only the sponsor "
-                f"repository {repo} can change during planning"
-            )
-        if path in reviews:
-            raise ConfigurationError(f"taskPlan.citedChangeReviews repeats {repo}:{path}")
-        reviews[str(path)] = str(reason).strip()
-    return reviews
