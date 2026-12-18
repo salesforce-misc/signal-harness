@@ -82,6 +82,15 @@ def is_dirty(root: Path) -> bool:
     return bool(_git(root, "status", "--porcelain"))
 
 
+def has_tracked_changes(root: Path) -> bool:
+    return bool(_git(root, "status", "--porcelain", "--untracked-files=no"))
+
+
+def untracked_paths(root: Path) -> tuple[str, ...]:
+    output = _git(root, "ls-files", "--others", "--exclude-standard")
+    return tuple(line for line in output.splitlines() if line)
+
+
 def is_ancestor(root: Path, ancestor: str, descendant: str = "HEAD") -> bool:
     completed = _git_process(
         ["git", "-C", str(root), "merge-base", "--is-ancestor", ancestor, descendant]
