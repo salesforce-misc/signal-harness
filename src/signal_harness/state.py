@@ -36,12 +36,13 @@ from .feature_context import feature_context_patterns
 from .git import (
     changed_paths,
     current_branch,
+    has_tracked_changes,
     head_sha,
     is_ancestor,
-    is_dirty,
     normalize_remote,
     origin_url,
     repository_root,
+    untracked_paths,
 )
 from .graph import task_order
 from .lifecycle import (
@@ -491,7 +492,7 @@ class RunStore:
                 and state["plan"].get("phase") == "discovery"
             )
             if materialized_task_plan:
-                self._refresh_context_after_planning_docs(state)
+                self._refresh_context_after_planning_docs(state, evidence)
                 self._materialize_execution_plan(state, definition, evidence, actor=actor)
                 pending_redecomposition = next(
                     (
@@ -1356,19 +1357,26 @@ class RunStore:
                     f"taskPlan task {task.id} omits surface-required checks: {missing}"
                 )
 
-    def _refresh_context_after_planning_docs(self, state: dict[str, Any]) -> None:
-        """Advance the sponsor lock across an approved Stage 0/1 docs-only commit.
+    def _refresh_context_after_planning_docs(
+        self, state: dict[str, Any], evidence: dict[str, Any] | None = None
+    ) -> None:
+        """Advance the sponsor lock across the merge of approved planning documents.
 
         Discovery begins before the specification audit and task decomposition are
-        merged. Those required planning artifacts legitimately advance the sponsor
-        repository HEAD. Only committed files beneath the active feature directory
-        may change here; code, configuration outside that directory, non-sponsor
-        repositories, dirty trees, force-pushes, and branch changes remain rejected.
+        merged. Merging them legitimately advances the sponsor repository HEAD, and on
+        an active repository other unrelated changes land in between (other teams'
+        merges, shared roadmap edits). The lock may therefore move forward to any
+        descendant revision, on any branch, provided no file cited by the approved
+        Stage 0 evidence or the task-plan evidence being cleared has changed. Code
+        and other files nobody cited may change; they are recorded, not rejected.
+        Non-sponsor repositories, tracked uncommitted edits, uncommitted planning
+        documents, rewritten history and changed citations remain rejected.
         """
 
         plan = state["plan"]
         sponsor_id = plan["sponsor"]
         allowed_suffixes = {".md", ".yaml", ".yml", ".json"}
+        cited = _cited_paths(state, evidence)
 
         for repository in plan["repositories"]:
             root = Path(repository["root"])
@@ -1379,7 +1387,7 @@ class RunStore:
                 raise ResolutionError(f"repository root changed for {repository['id']}: {root}")
             if normalize_remote(origin_url(root)) != normalize_remote(repository["remote"]):
                 raise ResolutionError(f"repository remote changed for {repository['id']}")
-            if is_dirty(root):
+            if has_tracked_changes(root):
                 raise ResolutionError(
                     f"source repo became dirty after planning: {repository['id']}"
                 )
@@ -1391,10 +1399,6 @@ class RunStore:
                 raise ResolutionError(
                     f"non-sponsor repository HEAD changed since planning for {repository['id']}"
                 )
-            if current_branch(root) != context["branch"]:
-                raise ResolutionError(
-                    f"sponsor repository branch changed since planning for {sponsor_id}"
-                )
             if not is_ancestor(root, old_revision, new_revision):
                 raise ResolutionError(
                     f"sponsor repository history diverged since planning for {sponsor_id}"
@@ -1404,17 +1408,48 @@ class RunStore:
             if not isinstance(manifest, str) or not manifest:
                 raise ResolutionError(f"sponsor repository {sponsor_id} has no feature manifest")
             feature_directory = Path(manifest).parent
+            uncommitted_planning = sorted(
+                path
+                for path in untracked_paths(root)
+                if Path(path).is_relative_to(feature_directory)
+            )
+            if uncommitted_planning:
+                raise ResolutionError(
+                    f"sponsor repository has uncommitted planning documents: {uncommitted_planning}"
+                )
             changes = changed_paths(root, old_revision, new_revision)
+            planning_changes = [
+                path for path in changes if Path(path).is_relative_to(feature_directory)
+            ]
             disallowed = [
                 path
-                for path in changes
-                if not Path(path).is_relative_to(feature_directory)
-                or Path(path).suffix.lower() not in allowed_suffixes
+                for path in planning_changes
+                if Path(path).suffix.lower() not in allowed_suffixes
             ]
             if disallowed:
                 raise ResolutionError(
                     f"sponsor repository changed outside approved planning documents: {disallowed}"
                 )
+            cited_changes = sorted(
+                path
+                for path in changes
+                if (sponsor_id, path) in cited and not Path(path).is_relative_to(feature_directory)
+            )
+            reviews = _cited_change_reviews(evidence, sponsor_id)
+            unreviewed = [path for path in cited_changes if path not in reviews]
+            if unreviewed:
+                raise ResolutionError(
+                    "files cited by approved planning evidence changed since they were locked; "
+                    "re-review the evidence against the new content and record each in "
+                    f"taskPlan.citedChangeReviews: {unreviewed}"
+                )
+            stale_reviews = sorted(set(reviews) - set(cited_changes))
+            if stale_reviews:
+                raise ResolutionError(
+                    "taskPlan.citedChangeReviews lists files that are not changed cited "
+                    f"evidence: {stale_reviews}"
+                )
+            unrelated_changes = [path for path in changes if path not in planning_changes]
 
             profile_path = resolve_profile_path(
                 root, repository.get("profilePath", ".signal-harness/repo.yaml")
@@ -1444,7 +1479,13 @@ class RunStore:
                     "repo": sponsor_id,
                     "fromRevision": old_revision,
                     "toRevision": new_revision,
+                    "branch": current_branch(root),
                     "paths": list(changes),
+                    "planningPaths": planning_changes,
+                    "unrelatedPaths": unrelated_changes,
+                    "citedChangeReviews": [
+                        {"path": path, "reason": reviews[path]} for path in cited_changes
+                    ],
                 },
             )
 
@@ -1786,3 +1827,53 @@ class RunStore:
         }
         event["hash"] = _event_hash(event)
         events.append(event)
+
+
+def _cited_paths(state: dict[str, Any], evidence: dict[str, Any] | None) -> set[tuple[str, str]]:
+    """Return every repo-relative file reference in approved and pending planning evidence."""
+
+    found: set[tuple[str, str]] = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            repo, path = value.get("repo"), value.get("path")
+            if isinstance(repo, str) and isinstance(path, str):
+                found.add((repo, path))
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    stages = (state.get("workflow") or {}).get("stages") or {}
+    for stage in stages.values():
+        if isinstance(stage, dict):
+            walk(stage.get("evidence"))
+    walk(evidence)
+    return found
+
+
+def _cited_change_reviews(evidence: dict[str, Any] | None, repo: str) -> dict[str, str]:
+    """Return reviewer sign-offs for cited files that changed after the lock."""
+
+    raw = ((evidence or {}).get("taskPlan") or {}).get("citedChangeReviews", [])
+    if not isinstance(raw, list):
+        raise ConfigurationError("taskPlan.citedChangeReviews must be a list")
+    reviews: dict[str, str] = {}
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ConfigurationError(f"taskPlan.citedChangeReviews[{index}] must be an object")
+        item_repo, path, reason = item.get("repo"), item.get("path"), item.get("reason")
+        if not all(isinstance(value, str) and value.strip() for value in (item_repo, path, reason)):
+            raise ConfigurationError(
+                f"taskPlan.citedChangeReviews[{index}] requires repo, path and reason"
+            )
+        if item_repo != repo:
+            raise ConfigurationError(
+                f"taskPlan.citedChangeReviews[{index}] names {item_repo}; only the sponsor "
+                f"repository {repo} can change during planning"
+            )
+        if path in reviews:
+            raise ConfigurationError(f"taskPlan.citedChangeReviews repeats {repo}:{path}")
+        reviews[str(path)] = str(reason).strip()
+    return reviews

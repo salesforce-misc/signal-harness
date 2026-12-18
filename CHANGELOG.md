@@ -7,6 +7,21 @@ project follows semantic versioning once its public API reaches 1.0.
 
 See the [delivery roadmap](docs/roadmap.md) for planned work.
 
+### Fixed
+
+- Clearing the task-plan gate no longer fails just because the sponsor
+  repository moved on after the specification was approved. This is the normal
+  flow: the planning PR merges to main and other teams merge too. The relock
+  now accepts a new branch name and commits outside the feature directory.
+  These are recorded on the `context.relocked-after-planning` event (`branch`,
+  `planningPaths`, `unrelatedPaths`). It still rejects tracked uncommitted
+  edits, rewritten history, non-document files in the feature directory, and
+  uncommitted planning documents. When a file the approved evidence cites has
+  changed, the reviewer must list it in `taskPlan.citedChangeReviews`
+  (`{repo, path, reason}`) after re-checking the evidence. The reviews are
+  recorded on the event, and entries for files that did not change are
+  rejected. Untracked files outside the feature directory are now ignored.
+
 ### Changed
 
 - `clear-gate` and its `advance` alias now require `--actor USER` for explicit
