@@ -5,6 +5,10 @@ project follows semantic versioning once its public API reaches 1.0.
 
 ## [Unreleased]
 
+## [0.9.2]
+
+Source-Commit: `78bd42e62eb134b3776b8902ae905488b9181136`
+
 See the [delivery roadmap](docs/roadmap.md) for planned work.
 
 ### Fixed

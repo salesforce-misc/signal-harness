@@ -7,7 +7,7 @@ description: >-
   per-repository change routing.
 metadata:
   type: workflow
-  version: 0.9.0
+  version: 0.9.2
 ---
 
 # Signal Engineering Harness

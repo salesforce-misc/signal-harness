@@ -19,7 +19,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "signal-engineering-harness"
-version = "0.9.0"
+version = "0.9.2"
 description = "Signal-driven, repository-aware engineering authoring and assurance harness"
 license = "Apache-2.0"
 license-files = ["LICENSE.txt"]
